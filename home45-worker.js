@@ -1,6 +1,6 @@
 // Cache the public homepage only. Leave all videos, byte ranges and other projects alone.
 const root=new URL(self.registration.scope)
-const prefix='tan-one-home-',name=prefix+'fa90149cb02d7ebe'
+const prefix='tan-one-home-',name=prefix+'7128cee8c06a51ca'
 async function fresh(){
  const res=await fetch(root.href,{credentials:'omit',cache:'no-cache'})
  if(res.status===200&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')){
@@ -14,8 +14,8 @@ async function fresh(){
  return res
 }
 self.addEventListener('install',e=>e.waitUntil((async()=>{
-  // Reuse the browser's warm copy on first installation.
-  let res=await fetch(root.href,{credentials:'omit',cache:'force-cache'})
+  // Revalidate the canonical entry on first installation.
+  let res=await fetch(root.href,{credentials:'omit',cache:'no-cache'})
   if(res.status===200&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')&&(await res.clone().text()).includes('id="play45"')){
     const store=await caches.open(name);await store.put(root.href,res)
   }
