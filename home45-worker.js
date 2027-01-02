@@ -1,6 +1,6 @@
 // Portfolio scope only. No API calls, other projects or cross-origin media.
 const root=new URL(self.registration.scope)
-const prefix='tan-one-home-',name=prefix+'4c9afd7fb710bf45'
+const prefix='tan-one-home-',name=prefix+'587c2809a0201a5c'
 async function fresh(){
  const res=await fetch(root.href,{credentials:'omit',cache:'no-cache'})
  if(res.status===200&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')){
@@ -55,10 +55,10 @@ async function musicResponse(req,extend){
  const h=new Headers(res.headers);h.set('Content-Range','bytes 0-'+(bytes-1)+'/'+bytes);h.set('Accept-Ranges','bytes')
  return new Response(res.body,{status:206,headers:h})
 }
-// Decoders may be evicted on a phone. Keep at most 3.4 MiB of original MP4
+// Decoders may be evicted on a phone. Keep at most 5.4 MiB of original MP4
 // openings in this release's own cache, separately from the decoder pool.
 const openings=new Map(),loading=new Map()
-for(const [id,[size,head,revision]] of Object.entries({"sorry": [19776896, 1048576, "89f8ec523dffb3d2"], "thread": [8608555, 655360, "6b3726f69bdc0707"], "air": [19743627, 1048576, "1247b4cc205daa77"], "cross": [420277, 420277, "315084c3e5397328"], "draw": [342975, 342975, "07c8cd70a5b3558a"]})){
+for(const [id,[size,head,revision]] of Object.entries({"sorry": [19776896, 1048576, "89f8ec523dffb3d2"], "thread": [8608555, 655360, "6b3726f69bdc0707"], "air": [19743627, 1048576, "1247b4cc205daa77"], "cross": [420277, 420277, "315084c3e5397328"], "draw": [342975, 342975, "07c8cd70a5b3558a"], "arena": [8863772, 2097152, "9358fba4e37dce11"]})){
  const url=new URL('media/'+id+'.mp4',root).href
  openings.set(url,{url,size,head,key:url+'?opening='+revision})
 }
@@ -70,11 +70,24 @@ async function storeHead(info){
  const {url,size,head,key}=info
  const cache=await caches.open(name)
  if(await cache.match(key))return
- const r=await fetch(url,{headers:{Range:'bytes=0-'+(head-1)},priority:'low',credentials:'omit'})
- if(!exactRange(r,0,head-1,size)&&!(head===size&&r.status===200&&!r.redirected)){
-    await r.body?.cancel();return
+ async function piece(a,b){
+    const r=await fetch(url,{headers:{Range:'bytes='+a+'-'+b},priority:'low',credentials:'omit'})
+    if(!exactRange(r,a,b,size)&&!(a===0&&b===size-1&&r.status===200&&!r.redirected)){
+       await r.body?.cancel();throw Error('No range support')
+    }
+    // Make the in-flight bytes available before the complete cache write.
+    // A tap in the middle of preloading must not start another GET at zero.
+    if(head<size)info.streams?.set(a,r.clone().body)
+    const blob=await r.blob()
+    if(blob.size!==b-a+1)throw Error('Incomplete byte range')
+    return blob
  }
- const b=await r.blob()
+ const mid=head>>1
+ let b
+ if(head>1048576){
+   const first=piece(0,mid-1),second=piece(mid,head-1)
+   b=new Blob(await Promise.all([first,second]))
+ }else b=await piece(0,head-1)
  if(b.size===head)await cache.put(key,new Response(b,{headers:{'Content-Type':'video/mp4'}}))
 }
 self.addEventListener('message',e=>{
@@ -82,32 +95,84 @@ self.addEventListener('message',e=>{
  const info=openings.get(e.data.url)
  if(!info)return
  if(!loading.has(info.key)){
-   const job=storeHead(info).catch(()=>{}).finally(()=>loading.delete(info.key))
+   info.streams=new Map()
+   const job=storeHead(info).catch(()=>{}).finally(()=>{
+     loading.delete(info.key);info.streams=null
+   })
    loading.set(info.key,job)
  }
  e.waitUntil(loading.get(info.key))
 })
+// For the 25-second, 2.8 Mb/s duel only, pipeline up to three bounded
+// ranges. Read in order and abort the outstanding reads immediately on exit.
+function duelTail(url,from,size,ctl){
+ const list=[]
+ const stride=512*1024
+ let pos=from,reader
+ function fill(){
+   while(pos<size&&list.length<3&&!ctl.signal.aborted){
+     const a=pos,b=Math.min(size,a+stride)-1
+     pos=b+1
+     list.push(fetch(url,{headers:{Range:'bytes='+a+'-'+b},credentials:'omit',signal:ctl.signal})
+       .then(r=>exactRange(r,a,b,size)?r:r.body?.cancel().then(()=>null)).catch(()=>null))
+   }
+ }
+ fill()
+ return {async read(){
+    fill()
+    while(list.length){
+       if(!reader){
+          const r=await list[0]
+          if(!r){ctl.abort();throw Error('Invalid film segment')}
+          reader=r.body.getReader()
+       }
+       const chunk=await reader.read()
+       if(!chunk.done)return chunk
+       reader=null;list.shift();fill()
+    }
+    return {done:true}
+ },cancel:async()=>{ctl.abort()}}
+}
 async function filmResponse(req,info,range){
  const {url,size,head,key}=info
  const a=+range[1],b=range[2]?Math.min(size-1,+range[2]):size-1
  if(a>=head||b<a)return fetch(req)
- const pending=loading.get(key)
- if(pending)await Promise.race([pending,new Promise(ok=>setTimeout(ok,1800))])
+ const pending=loading.get(key),streams=info.streams
+ let live
+ if(pending){
+   const end=Date.now()+2300
+   while(loading.get(key)===pending&&Date.now()<end){
+      if(a===0&&b===size-1&&streams?.has(0)&&(head<=1048576||streams.has(head>>1))){
+         live=head>1048576?[streams.get(0),streams.get(head>>1)]:[streams.get(0)]
+         streams.clear()
+         break
+      }
+      await Promise.race([pending,new Promise(ok=>setTimeout(ok,45))])
+   }
+ }
  const bank=await caches.open(name)
- const copy=await bank.match(key)
- if(!copy)return fetch(req)
- const part=await copy.blob()
- if(part.size!==head)return fetch(req)
+ const part=live?null:await (await bank.match(key))?.blob()
+ if(!live&&part?.size!==head)return fetch(req)
  const headers={'Content-Type':'video/mp4','Content-Length':String(b-a+1),
     'Content-Range':'bytes '+a+'-'+b+'/'+size,'Accept-Ranges':'bytes'}
  if(b<head)return new Response(part.slice(a,b+1),{status:206,headers})
  // Feed the cached opening straight to the decoder. Only pull the remainder
  // at native speed and propagate seeks/cancellation to the network reader.
  const ctl=new AbortController()
- let reader,stopped=false
+ let reader,initial,stopped=false
+ if(head>1048576&&b===size-1)reader=duelTail(url,head,size,ctl)
  const stream=new ReadableStream({
-    async start(c){c.enqueue(new Uint8Array(await part.slice(a).arrayBuffer()))},
+    async start(c){
+      if(!live)c.enqueue(new Uint8Array(await part.slice(a).arrayBuffer()))
+    },
     async pull(c){
+      while(initial||live?.length){
+         if(!initial)initial=live.shift().getReader()
+         const chunk=await initial.read()
+         if(stopped)return
+         if(!chunk.done){c.enqueue(chunk.value);return}
+         initial=null
+      }
       if(!reader){
          const end=b===size-1?'':b
          const r=await fetch(url,{headers:{Range:'bytes='+head+'-'+end},credentials:'omit',signal:ctl.signal})
@@ -122,7 +187,7 @@ async function filmResponse(req,info,range){
       if(chunk.done)c.close()
       else c.enqueue(chunk.value)
     },
-    cancel(){stopped=true;ctl.abort();return reader?.cancel().catch(()=>{})}
+    cancel(){stopped=true;ctl.abort();initial?.cancel().catch(()=>{});return reader?.cancel().catch(()=>{})}
  })
  return new Response(stream,{status:206,headers})
 }
@@ -130,7 +195,7 @@ self.addEventListener('fetch',e=>{
  const req=e.request,u=new URL(req.url)
  if(req.method==='GET'&&openings.has(req.url)&&!['reload','no-cache','no-store'].includes(req.cache)){
     const rg=req.headers.get('Range')?.match(/^bytes=(\d+)-(\d*)$/)
-    if(rg&&+rg[1]<openings.get(req.url).head)e.respondWith(filmResponse(req,openings.get(req.url),rg).catch(()=>fetch(req)))
+    if(rg&&+rg[1]===0)e.respondWith(filmResponse(req,openings.get(req.url),rg).catch(()=>fetch(req)))
     return
  }
  if(req.method==='GET'&&music47.has(u.href)&&req.cache!=='reload'&&req.cache!=='no-cache'&&req.cache!=='no-store'){
