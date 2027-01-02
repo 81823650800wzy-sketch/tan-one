@@ -1,6 +1,6 @@
 // Portfolio scope only. No API calls, other projects or cross-origin media.
 const root=new URL(self.registration.scope)
-const prefix='tan-one-home-',name=prefix+'0a721376c11d0485'
+const prefix='tan-one-home-',name=prefix+'24a5f864eda626d1'
 async function fresh(){
  const res=await fetch(root.href,{credentials:'omit',cache:'no-cache'})
  if(res.status===200&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')){
