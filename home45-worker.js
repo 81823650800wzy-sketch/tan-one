@@ -1,6 +1,6 @@
 // Portfolio scope only. No API calls, other projects or cross-origin media.
 const root=new URL(self.registration.scope)
-const prefix='tan-one-home-',name=prefix+'587c2809a0201a5c'
+const prefix='tan-one-home-',name=prefix+'0a721376c11d0485'
 async function fresh(){
  const res=await fetch(root.href,{credentials:'omit',cache:'no-cache'})
  if(res.status===200&&!res.redirected&&res.headers.get('content-type')?.includes('text/html')){
@@ -103,34 +103,41 @@ self.addEventListener('message',e=>{
  }
  e.waitUntil(loading.get(info.key))
 })
-// For the 25-second, 2.8 Mb/s duel only, pipeline up to three bounded
-// ranges. Read in order and abort the outstanding reads immediately on exit.
+// For the 25-second, 2.8 Mb/s duel only, refill as transfers complete,
+// even if an earlier range is slower. Retain no more than 3 MiB in the queue.
 function duelTail(url,from,size,ctl){
  const list=[]
  const stride=512*1024
- let pos=from,reader
+ let pos=from,busy=0,limit=3
+ async function part(a,b){
+   const since=Date.now()
+   for(let attempt=0;attempt<2&&!ctl.signal.aborted;attempt++){
+     try{
+       const r=await fetch(url,{headers:{Range:'bytes='+a+'-'+b},credentials:'omit',signal:ctl.signal})
+       if(!exactRange(r,a,b,size)){await r.body?.cancel();continue}
+       const data=new Uint8Array(await r.arrayBuffer())
+       if(data.length!==b-a+1)continue
+       if(Date.now()-since>2400)limit=4
+       return data
+     }catch{}
+   }
+   return null
+ }
  function fill(){
-   while(pos<size&&list.length<3&&!ctl.signal.aborted){
+   while(pos<size&&list.length<6&&busy<limit&&!ctl.signal.aborted){
      const a=pos,b=Math.min(size,a+stride)-1
-     pos=b+1
-     list.push(fetch(url,{headers:{Range:'bytes='+a+'-'+b},credentials:'omit',signal:ctl.signal})
-       .then(r=>exactRange(r,a,b,size)?r:r.body?.cancel().then(()=>null)).catch(()=>null))
+     pos=b+1;busy++
+     list.push(part(a,b).finally(()=>{busy--;fill()}))
    }
  }
  fill()
  return {async read(){
     fill()
-    while(list.length){
-       if(!reader){
-          const r=await list[0]
-          if(!r){ctl.abort();throw Error('Invalid film segment')}
-          reader=r.body.getReader()
-       }
-       const chunk=await reader.read()
-       if(!chunk.done)return chunk
-       reader=null;list.shift();fill()
-    }
-    return {done:true}
+    if(!list.length)return {done:true}
+    const value=await list[0]
+    if(!value){ctl.abort();throw Error('Invalid film segment')}
+    list.shift();fill()
+    return {done:false,value}
  },cancel:async()=>{ctl.abort()}}
 }
 async function filmResponse(req,info,range){
