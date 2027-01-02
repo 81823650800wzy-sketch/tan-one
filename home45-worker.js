@@ -60,7 +60,9 @@ async function musicResponse(req,extend){
 const openings=new Map(),loading=new Map()
 for(const [id,[size,head,revision]] of Object.entries({"sorry": [19776896, 1048576, "89f8ec523dffb3d2"], "thread": [8608555, 655360, "6b3726f69bdc0707"], "air": [19743627, 1048576, "1247b4cc205daa77"], "cross": [420277, 420277, "315084c3e5397328"], "draw": [342975, 342975, "07c8cd70a5b3558a"], "arena": [8863772, 2097152, "9358fba4e37dce11"]})){
  const url=new URL('media/'+id+'.mp4',root).href
- openings.set(url,{url,size,head,key:url+'?opening='+revision})
+ const pieces=head>1048576?4:1
+ const starts=Array.from({length:pieces},(_,i)=>Math.floor(i*head/pieces))
+ openings.set(url,{url,size,head,starts,key:url+'?opening='+revision})
 }
 function exactRange(r,a,b,size){
  return r.status===206&&!r.redirected&&!r.headers.has('Content-Encoding')&&
@@ -82,12 +84,9 @@ async function storeHead(info){
     if(blob.size!==b-a+1)throw Error('Incomplete byte range')
     return blob
  }
- const mid=head>>1
- let b
- if(head>1048576){
-   const first=piece(0,mid-1),second=piece(mid,head-1)
-   b=new Blob(await Promise.all([first,second]))
- }else b=await piece(0,head-1)
+ // The first 2 MiB of the duel use the same granularity as the ongoing
+ // transfer. No single opening connection has to carry a full MiB.
+ const b=new Blob(await Promise.all(info.starts.map((a,i)=>piece(a,(info.starts[i+1]??head)-1))))
  if(b.size===head)await cache.put(key,new Response(b,{headers:{'Content-Type':'video/mp4'}}))
 }
 self.addEventListener('message',e=>{
@@ -149,8 +148,8 @@ async function filmResponse(req,info,range){
  if(pending){
    const end=Date.now()+2300
    while(loading.get(key)===pending&&Date.now()<end){
-      if(a===0&&b===size-1&&streams?.has(0)&&(head<=1048576||streams.has(head>>1))){
-         live=head>1048576?[streams.get(0),streams.get(head>>1)]:[streams.get(0)]
+      if(a===0&&b===size-1&&info.starts.every(i=>streams?.has(i))){
+         live=info.starts.map(i=>streams.get(i))
          streams.clear()
          break
       }
